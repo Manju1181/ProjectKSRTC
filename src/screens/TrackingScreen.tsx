@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Animated, ScrollView, StyleSheet, Text, View } from "react-native";
+import MapView, { Marker, Polyline } from "react-native-maps";
 import { COLORS } from "../constants/colors";
 import {
   CITY_COORDS,
@@ -9,17 +10,20 @@ import {
 } from "../constants/data";
 
 export default function TrackingScreen({
+  route,
   selectedBus: propBus,
   conductorLocation,
 }: any) {
+  const routeBus = route?.params;
+
   const busData = {
-    from: propBus?.from || "Mysuru",
-    to: propBus?.to || "Hunsur",
-    status: propBus?.status || "On Time",
-    arrival: propBus?.arrival || "",
-    departure: propBus?.departure || "",
-    km: propBus?.km || 0,
-    travelTime: propBus?.travelTime || "",
+    from: routeBus?.from || propBus?.from || "Mysuru",
+    to: routeBus?.to || propBus?.to || "Hunsur",
+    status: routeBus?.status || propBus?.status || "On Time",
+    arrival: routeBus?.arrival || propBus?.arrival || "02:30 PM",
+    departure: routeBus?.departure || propBus?.departure || "12:30 PM",
+    km: routeBus?.km || propBus?.km || 0,
+    travelTime: routeBus?.travelTime || propBus?.travelTime || "",
   };
 
   const distInfo = getDistance(busData.from, busData.to);
@@ -28,22 +32,21 @@ export default function TrackingScreen({
   const routeStops = getRouteStops(busData.from, busData.to);
   const routeCoords = getRouteWaypoints(busData.from, busData.to);
 
-  const [busPos, setBusPos] = useState(0);
-  const [eta, setEta] = useState(0);
+  const [busPos, setBusPos] = useState(10);
+  const [eta, setEta] = useState(10);
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
   const formatEta = (minutes: number): string => {
-    if (minutes <= 0) return "Arriving Soon";
-    if (minutes < 60) return `${Math.round(minutes)} min`;
+    if (minutes < 60) return `${minutes} min`;
     const hrs = Math.floor(minutes / 60);
-    const mins = Math.round(minutes % 60);
+    const mins = minutes % 60;
     if (mins === 0) return `${hrs} hrs`;
     return `${hrs} hrs ${mins} min`;
   };
 
   const getRealBusPos = (): number => {
-    if (!conductorLocation || !fromCoord || routeCoords.length < 2)
-      return busPos;
+    if (!conductorLocation || routeCoords.length < 2) return busPos;
+    if (!fromCoord) return busPos;
     const latDiff = conductorLocation.latitude - fromCoord.latitude;
     const lngDiff = conductorLocation.longitude - fromCoord.longitude;
     const traveled = Math.sqrt(latDiff * latDiff + lngDiff * lngDiff) * 111;
@@ -54,29 +57,83 @@ export default function TrackingScreen({
 
   const currentPos = conductorLocation ? getRealBusPos() : busPos;
 
-  const getAIEta = (): number => {
+  const getBusCoord = () => {
+    if (conductorLocation) return conductorLocation;
+    if (routeCoords.length < 2) return fromCoord;
+    const progress = busPos / 100;
+    const totalPoints = routeCoords.length - 1;
+    const exactIndex = progress * totalPoints;
+    const lowerIndex = Math.floor(exactIndex);
+    const upperIndex = Math.min(lowerIndex + 1, totalPoints);
+    const localProg = exactIndex - lowerIndex;
+    const p1 = routeCoords[lowerIndex];
+    const p2 = routeCoords[upperIndex];
+    return {
+      latitude: p1.latitude + (p2.latitude - p1.latitude) * localProg,
+      longitude: p1.longitude + (p2.longitude - p1.longitude) * localProg,
+    };
+  };
+
+  const getMapRegion = () => {
+    if (conductorLocation) {
+      return {
+        latitude: conductorLocation.latitude,
+        longitude: conductorLocation.longitude,
+        latitudeDelta: 0.08,
+        longitudeDelta: 0.08,
+      };
+    }
+    if (!fromCoord || !toCoord) {
+      return {
+        latitude: 14.5,
+        longitude: 75.7,
+        latitudeDelta: 3,
+        longitudeDelta: 3,
+      };
+    }
+    const midLat = (fromCoord.latitude + toCoord.latitude) / 2;
+    const midLng = (fromCoord.longitude + toCoord.longitude) / 2;
+    const dLat = Math.abs(fromCoord.latitude - toCoord.latitude) * 1.6 + 0.4;
+    const dLng = Math.abs(fromCoord.longitude - toCoord.longitude) * 1.6 + 0.4;
+    return {
+      latitude: midLat,
+      longitude: midLng,
+      latitudeDelta: dLat,
+      longitudeDelta: dLng,
+    };
+  };
+
+  const getCompletedCoords = () => {
+    if (routeCoords.length < 2) return [];
+    const busCoord = getBusCoord();
+    const splitIdx =
+      Math.floor((currentPos / 100) * (routeCoords.length - 1)) + 1;
+    const completed = [
+      ...routeCoords.slice(0, Math.min(splitIdx, routeCoords.length)),
+    ];
+    if (busCoord) completed.push(busCoord);
+    return completed;
+  };
+
+  const getAIEta = () => {
     try {
       const dist = getDistance(busData.from, busData.to);
-      if (!dist) return 0;
+      if (!dist) return 10;
       const totalMinutes = Math.round((dist.km / dist.avgSpeedKmh) * 60);
       const remaining = Math.round(totalMinutes * (1 - currentPos / 100));
-      return remaining > 0 ? remaining : 0;
+      return remaining > 0 ? remaining : 1;
     } catch {
-      return 0;
+      return 10;
     }
   };
 
   useEffect(() => {
     setEta(getAIEta());
-    setBusPos(0);
+    setBusPos(10);
     const timer = setInterval(() => {
-      setBusPos((v) => {
-        const next = v + 0.15;
-        return next >= 95 ? 0 : next;
-      });
+      setBusPos((v) => (v >= 90 ? 10 : v + 0.2));
       setEta(() => getAIEta());
     }, 300);
-
     Animated.loop(
       Animated.sequence([
         Animated.timing(pulseAnim, {
@@ -91,13 +148,15 @@ export default function TrackingScreen({
         }),
       ]),
     ).start();
-
     return () => clearInterval(timer);
-  }, [propBus, conductorLocation]);
+  }, [propBus, conductorLocation, routeBus]);
+
+  const busCoord = getBusCoord();
+  const region = getMapRegion();
+  const completed = getCompletedCoords();
 
   return (
     <View style={styles.container}>
-      {/* Header */}
       <View style={styles.header}>
         <Text style={styles.title}>🎯 Live Bus Tracking</Text>
         <Text style={styles.subtitle}>AI-powered arrival prediction</Text>
@@ -115,83 +174,95 @@ export default function TrackingScreen({
           <View style={styles.conductorBadge}>
             <View style={styles.conductorDot} />
             <Text style={styles.conductorBadgeText}>
-              📡 Conductor GPS Live!
+              📡 Conductor GPS Live — Real Location!
             </Text>
           </View>
         )}
       </View>
 
       <ScrollView style={styles.scroll} showsVerticalScrollIndicator={false}>
-        {/* ⭐ Map Placeholder */}
+        {/* ⭐ REAL MAP */}
         <View style={styles.mapCard}>
-          <View style={styles.mapView}>
-            {/* Route visualization */}
-            <View style={styles.mapHeader}>
-              <Animated.View
-                style={[
-                  styles.liveBadge,
-                  { transform: [{ scale: pulseAnim }] },
-                ]}
-              >
-                <View style={styles.liveDot} />
-                <Text style={styles.liveText}>
-                  {conductorLocation ? "GPS LIVE" : "LIVE"}
-                </Text>
-              </Animated.View>
-            </View>
-
-            <Text style={{ fontSize: 48, textAlign: "center" }}>🗺️</Text>
-            <Text style={styles.mapFrom}>📍 {busData.from}</Text>
-
-            {/* Route line visualization */}
-            <View style={styles.routeLine}>
-              <View style={styles.routeLineFill}>
-                <View
-                  style={[styles.routeProgress, { width: `${currentPos}%` }]}
-                />
-              </View>
-              <Text
-                style={[
-                  styles.busDot,
-                  { left: `${Math.max(currentPos - 4, 0)}%` },
-                ]}
-              >
-                🚌
-              </Text>
-            </View>
-
-            <Text style={styles.mapTo}>🏁 {busData.to}</Text>
-
-            {conductorLocation && (
-              <View style={styles.gpsActive}>
-                <View
-                  style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: 4,
-                    backgroundColor: "#4ADE80",
-                  }}
-                />
-                <Text
-                  style={{ color: "#4ADE80", fontSize: 11, fontWeight: "700" }}
-                >
-                  GPS Active — Real Location!
-                </Text>
-              </View>
+          <MapView style={styles.map} region={region} provider={undefined}>
+            {routeCoords.length > 1 && (
+              <Polyline
+                coordinates={routeCoords}
+                strokeColor="#A8D5A2"
+                strokeWidth={4}
+              />
             )}
-          </View>
+            {completed.length > 1 && (
+              <Polyline
+                coordinates={completed}
+                strokeColor="#FF8C00"
+                strokeWidth={5}
+              />
+            )}
+            {fromCoord && (
+              <Marker coordinate={fromCoord} title={`From: ${busData.from}`}>
+                <View style={styles.fromMarker}>
+                  <Text style={styles.markerText}>🟢 {busData.from}</Text>
+                </View>
+              </Marker>
+            )}
+            {toCoord && (
+              <Marker coordinate={toCoord} title={`To: ${busData.to}`}>
+                <View style={styles.toMarker}>
+                  <Text style={styles.markerText}>🔴 {busData.to}</Text>
+                </View>
+              </Marker>
+            )}
+            {routeStops.map((stop) => {
+              const c = CITY_COORDS[stop];
+              if (!c || stop === busData.to || stop === busData.from)
+                return null;
+              return (
+                <Marker key={stop} coordinate={c} title={stop}>
+                  <View style={styles.stopMarker}>
+                    <Text style={styles.stopMarkerText}>
+                      {stop.length > 8 ? stop.slice(0, 8) : stop}
+                    </Text>
+                  </View>
+                </Marker>
+              );
+            })}
+            {busCoord && (
+              <Marker
+                coordinate={{
+                  latitude: busCoord.latitude,
+                  longitude: busCoord.longitude,
+                }}
+                title={
+                  conductorLocation ? "🚌 Live GPS Bus" : "🚌 Bus Location"
+                }
+              >
+                <View style={styles.busMarker}>
+                  <Text style={{ fontSize: 30 }}>🚌</Text>
+                  {conductorLocation && <View style={styles.busMarkerDot} />}
+                </View>
+              </Marker>
+            )}
+          </MapView>
 
-          {/* Legend */}
-          <View style={styles.legend}>
+          <Animated.View
+            style={[styles.liveBadge, { transform: [{ scale: pulseAnim }] }]}
+          >
+            <View style={styles.liveDot} />
+            <Text style={styles.liveText}>
+              {conductorLocation ? "GPS LIVE" : "LIVE"}
+            </Text>
+          </Animated.View>
+
+          <View style={styles.mapLegend}>
             <View style={styles.legendItem}>
               <View
-                style={[styles.legendLine, { backgroundColor: COLORS.primary }]}
+                style={[styles.legendLine, { backgroundColor: "#FF8C00" }]}
               />
               <Text style={styles.legendText}>Completed</Text>
             </View>
             <View style={styles.legendItem}>
               <View
-                style={[styles.legendLine, { backgroundColor: "#E0E0E0" }]}
+                style={[styles.legendLine, { backgroundColor: "#A8D5A2" }]}
               />
               <Text style={styles.legendText}>Remaining</Text>
             </View>
@@ -204,7 +275,6 @@ export default function TrackingScreen({
           </View>
         </View>
 
-        {/* Conductor GPS */}
         {conductorLocation && (
           <View style={styles.gpsCard}>
             <View style={styles.gpsCardTop}>
@@ -215,29 +285,30 @@ export default function TrackingScreen({
               <View style={styles.gpsItem}>
                 <Text style={styles.gpsLabel}>Latitude</Text>
                 <Text style={styles.gpsValue}>
-                  {conductorLocation.latitude.toFixed(5)}
+                  {conductorLocation?.latitude?.toFixed(5) ?? "N/A"}
                 </Text>
               </View>
               <View style={styles.gpsItem}>
                 <Text style={styles.gpsLabel}>Longitude</Text>
                 <Text style={styles.gpsValue}>
-                  {conductorLocation.longitude.toFixed(5)}
+                  {conductorLocation?.longitude?.toFixed(5) ?? "N/A"}
                 </Text>
               </View>
               <View style={styles.gpsItem}>
                 <Text style={styles.gpsLabel}>Speed</Text>
                 <Text style={[styles.gpsValue, { color: COLORS.primary }]}>
-                  {conductorLocation.speed
+                  {conductorLocation?.speed
                     ? `${(conductorLocation.speed * 3.6).toFixed(0)} km/h`
                     : "0 km/h"}
                 </Text>
               </View>
             </View>
-            <Text style={styles.gpsUpdate}>🔄 Updates every 3 seconds</Text>
+            <Text style={styles.gpsUpdateText}>
+              🔄 Updates every 3 seconds — Real Time!
+            </Text>
           </View>
         )}
 
-        {/* Distance Card */}
         {distInfo && (
           <View style={styles.distCard}>
             <View style={styles.distItem}>
@@ -255,20 +326,19 @@ export default function TrackingScreen({
             <View style={styles.distItem}>
               <Text style={styles.distIcon}>🚀</Text>
               <Text style={styles.distLabel}>Departed</Text>
-              <Text style={styles.distValue}>{busData.departure || "—"}</Text>
+              <Text style={styles.distValue}>{busData.departure}</Text>
             </View>
             <View style={styles.distDivider} />
             <View style={styles.distItem}>
               <Text style={styles.distIcon}>⏰</Text>
               <Text style={styles.distLabel}>Arrives</Text>
               <Text style={[styles.distValue, { color: COLORS.primary }]}>
-                {busData.arrival || "—"}
+                {busData.arrival}
               </Text>
             </View>
           </View>
         )}
 
-        {/* Bus Position Bar */}
         <View style={styles.posCard}>
           <Text style={styles.posTitle}>🚌 Bus Position</Text>
           <View style={styles.posRow}>
@@ -287,15 +357,14 @@ export default function TrackingScreen({
             <Text style={styles.posCity}>{busData.to}</Text>
           </View>
           <Text style={styles.posPercent}>
-            {currentPos.toFixed(0)}% completed
-            {conductorLocation ? " (Real GPS)" : " (Simulated)"}
+            {currentPos.toFixed(0)}% completed{" "}
+            {conductorLocation ? "(Real GPS)" : "(Simulated)"}
           </Text>
         </View>
 
-        {/* AI ETA Card */}
         <View style={styles.etaCard}>
           <Text style={styles.etaLabel}>🤖 AI PREDICTED ARRIVAL</Text>
-          <Text style={styles.etaTime}>{formatEta(eta)}</Text>
+          <Text style={styles.etaTime}>{formatEta(Math.floor(eta))}</Text>
           <View style={styles.etaRow}>
             <View>
               <Text style={styles.etaInfoLabel}>FROM</Text>
@@ -326,13 +395,13 @@ export default function TrackingScreen({
             <View style={styles.timingItem}>
               <Text style={styles.timingIcon}>🚀</Text>
               <Text style={styles.timingLabel}>Departs</Text>
-              <Text style={styles.timingValue}>{busData.departure || "—"}</Text>
+              <Text style={styles.timingValue}>{busData.departure}</Text>
             </View>
             <View style={styles.timingDivider} />
             <View style={styles.timingItem}>
               <Text style={styles.timingIcon}>⏰</Text>
               <Text style={styles.timingLabel}>AI Arrival</Text>
-              <Text style={styles.timingValue}>{busData.arrival || "—"}</Text>
+              <Text style={styles.timingValue}>{busData.arrival}</Text>
             </View>
             <View style={styles.timingDivider} />
             <View style={styles.timingItem}>
@@ -345,38 +414,6 @@ export default function TrackingScreen({
           </View>
         </View>
 
-        {/* AI Model Info */}
-        <View style={styles.aiCard}>
-          <Text style={styles.aiTitle}>🧠 AI Model Info</Text>
-          <View style={styles.aiRow}>
-            <View style={styles.aiItem}>
-              <Text style={styles.aiLabel}>Model</Text>
-              <Text style={styles.aiValue}>LSTM Neural Network</Text>
-            </View>
-            <View style={styles.aiItem}>
-              <Text style={styles.aiLabel}>Accuracy</Text>
-              <Text style={[styles.aiValue, { color: COLORS.primary }]}>
-                94.2%
-              </Text>
-            </View>
-          </View>
-          <View style={styles.aiRow}>
-            <View style={styles.aiItem}>
-              <Text style={styles.aiLabel}>Route Distance</Text>
-              <Text style={styles.aiValue}>
-                {distInfo ? `${distInfo.km} km` : "N/A"}
-              </Text>
-            </View>
-            <View style={styles.aiItem}>
-              <Text style={styles.aiLabel}>Travel Time</Text>
-              <Text style={styles.aiValue}>
-                {distInfo ? distInfo.time : "N/A"}
-              </Text>
-            </View>
-          </View>
-        </View>
-
-        {/* Route Stops */}
         <Text style={styles.sectionTitle}>
           🛣️ Route Stops ({routeStops.length})
         </Text>
@@ -416,17 +453,17 @@ export default function TrackingScreen({
               >
                 {stop}
               </Text>
-              {i === 0 && eta > 0 && (
+              {i === 0 && (
                 <Text style={styles.stopEta}>
-                  Next stop • ~{formatEta(Math.floor(eta / routeStops.length))}
+                  Next stop • ~{formatEta(Math.floor(eta))}
                 </Text>
               )}
             </View>
             {i < routeStops.length - 1 ? (
               <Text style={styles.stopTime}>
-                {eta > 0
-                  ? formatEta(Math.floor((eta * (i + 1)) / routeStops.length))
-                  : "—"}
+                {formatEta(
+                  Math.floor(eta + i * Math.ceil(60 / routeStops.length)),
+                )}
               </Text>
             ) : (
               <Text style={[styles.stopTime, { color: COLORS.danger }]}>
@@ -459,7 +496,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    backgroundColor: "rgba(74,222,128,0.2)",
+    backgroundColor: "rgba(118,255,3,0.2)",
     borderRadius: 10,
     padding: 8,
     marginTop: 10,
@@ -468,31 +505,42 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 99,
-    backgroundColor: "#4ADE80",
+    backgroundColor: "#76FF03",
   },
-  conductorBadgeText: { color: "#4ADE80", fontSize: 11, fontWeight: "700" },
+  conductorBadgeText: { color: "#76FF03", fontSize: 11, fontWeight: "700" },
   scroll: { flex: 1, padding: 14 },
   mapCard: {
-    backgroundColor: COLORS.card,
     borderRadius: 18,
+    overflow: "hidden",
     marginBottom: 14,
     elevation: 4,
-    overflow: "hidden",
+    position: "relative",
   },
-  mapView: {
-    height: 260,
-    backgroundColor: "#E8F5E9",
-    padding: 16,
-    alignItems: "center",
-    justifyContent: "center",
+  map: { height: 260, width: "100%" },
+  fromMarker: { backgroundColor: COLORS.primary, padding: 5, borderRadius: 8 },
+  toMarker: { backgroundColor: COLORS.danger, padding: 5, borderRadius: 8 },
+  markerText: { fontSize: 10, color: "#fff", fontWeight: "800" },
+  stopMarker: {
+    backgroundColor: "rgba(0,100,0,0.75)",
+    padding: 3,
+    borderRadius: 6,
   },
-  mapHeader: {
+  stopMarkerText: { fontSize: 8, color: "#fff", fontWeight: "800" },
+  busMarker: { alignItems: "center" },
+  busMarkerDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 99,
+    backgroundColor: "#FF4444",
+    marginTop: 2,
+    borderWidth: 2,
+    borderColor: "#fff",
+  },
+  liveBadge: {
     position: "absolute",
     top: 10,
     right: 10,
-  },
-  liveBadge: {
-    backgroundColor: "rgba(0,0,0,0.65)",
+    backgroundColor: "rgba(0,0,0,0.7)",
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 10,
@@ -507,57 +555,18 @@ const styles = StyleSheet.create({
     backgroundColor: "#FF4444",
   },
   liveText: { color: "#fff", fontSize: 11, fontWeight: "700" },
-  mapFrom: {
-    color: COLORS.primary,
-    fontWeight: "800",
-    fontSize: 14,
-    marginTop: 6,
-  },
-  mapTo: {
-    color: COLORS.danger,
-    fontWeight: "800",
-    fontSize: 14,
-    marginTop: 4,
-  },
-  routeLine: {
-    width: "90%",
-    height: 20,
-    marginVertical: 8,
-    position: "relative",
-    justifyContent: "center",
-  },
-  routeLineFill: {
-    width: "100%",
-    height: 6,
-    backgroundColor: "#E0E0E0",
-    borderRadius: 99,
-    overflow: "hidden",
-  },
-  routeProgress: {
-    height: "100%",
-    backgroundColor: COLORS.primary,
-    borderRadius: 99,
-  },
-  busDot: { position: "absolute", fontSize: 20, top: -8 },
-  gpsActive: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    backgroundColor: "rgba(74,222,128,0.15)",
+  mapLegend: {
+    position: "absolute",
+    bottom: 10,
+    left: 10,
+    backgroundColor: "rgba(255,255,255,0.92)",
     borderRadius: 8,
     padding: 6,
-    marginTop: 8,
-  },
-  legend: {
-    flexDirection: "row",
-    padding: 10,
-    gap: 16,
-    backgroundColor: "#F8F8F8",
-    justifyContent: "center",
+    gap: 4,
   },
   legendItem: { flexDirection: "row", alignItems: "center", gap: 6 },
   legendLine: { width: 20, height: 3, borderRadius: 99 },
-  legendText: { fontSize: 9, color: COLORS.textMuted, fontWeight: "600" },
+  legendText: { fontSize: 9, color: COLORS.text, fontWeight: "600" },
   gpsCard: {
     backgroundColor: COLORS.primaryDark,
     borderRadius: 16,
@@ -575,7 +584,7 @@ const styles = StyleSheet.create({
     width: 10,
     height: 10,
     borderRadius: 99,
-    backgroundColor: "#4ADE80",
+    backgroundColor: "#76FF03",
   },
   gpsCardTitle: { color: "#fff", fontWeight: "800", fontSize: 13 },
   gpsRow: { flexDirection: "row", gap: 8, marginBottom: 8 },
@@ -587,7 +596,7 @@ const styles = StyleSheet.create({
   },
   gpsLabel: { color: "rgba(255,255,255,0.6)", fontSize: 9 },
   gpsValue: { color: "#fff", fontWeight: "800", fontSize: 12, marginTop: 2 },
-  gpsUpdate: {
+  gpsUpdateText: {
     color: "rgba(255,255,255,0.6)",
     fontSize: 10,
     textAlign: "center",
@@ -651,7 +660,7 @@ const styles = StyleSheet.create({
   etaLabel: { color: "rgba(255,255,255,0.8)", fontSize: 11, letterSpacing: 1 },
   etaTime: {
     color: "#fff",
-    fontSize: 34,
+    fontSize: 36,
     fontWeight: "900",
     marginVertical: 6,
   },
@@ -670,33 +679,6 @@ const styles = StyleSheet.create({
   timingLabel: { fontSize: 9, color: "rgba(255,255,255,0.6)" },
   timingValue: { fontSize: 12, fontWeight: "800", color: "#fff" },
   timingDivider: { width: 1, backgroundColor: "rgba(255,255,255,0.2)" },
-  aiCard: {
-    backgroundColor: COLORS.card,
-    borderRadius: 16,
-    padding: 14,
-    marginBottom: 14,
-    elevation: 2,
-  },
-  aiTitle: {
-    fontWeight: "800",
-    fontSize: 13,
-    color: COLORS.text,
-    marginBottom: 10,
-  },
-  aiRow: { flexDirection: "row", gap: 8, marginBottom: 8 },
-  aiItem: {
-    flex: 1,
-    backgroundColor: COLORS.surface,
-    borderRadius: 10,
-    padding: 10,
-  },
-  aiLabel: { fontSize: 9, color: COLORS.textMuted },
-  aiValue: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: COLORS.text,
-    marginTop: 2,
-  },
   sectionTitle: {
     fontWeight: "800",
     fontSize: 15,
@@ -722,5 +704,4 @@ const styles = StyleSheet.create({
   stopName: { fontSize: 13, color: COLORS.text },
   stopEta: { fontSize: 10, color: COLORS.primary, fontWeight: "600" },
   stopTime: { fontSize: 11, color: COLORS.textMuted },
-  accentLight: { color: COLORS.accentLight },
 });
